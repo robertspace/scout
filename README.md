@@ -5,13 +5,13 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Trước khi sửa một hàm: ai đang gọi nó?</strong></p>
+<p align="center"><strong>Give your AI agent X-ray vision: see every caller and every route a change will ripple through, before it writes a single line.</strong></p>
 
-scout đưa ra cây người gọi của một hàm (hoặc một dòng `file:dòng` trong stack trace), đi ngược lên tới route, lệnh, sự kiện bị ảnh hưởng. Dùng được từ dòng lệnh và qua MCP cho Claude Code, Codex.
+scout builds the caller tree of a function (or of a `file:line` from a stack trace) and walks it up to the routes, commands and events it affects. Use it from the command line, or through MCP in Claude Code and Codex.
 
-Hỗ trợ PHP, Laravel, JavaScript/TypeScript, Vue, Svelte, Python, Rust.
+Supports PHP, Laravel, JavaScript/TypeScript, Vue, Svelte, Python and Rust.
 
-## Ví dụ
+## Example
 
 ```bash
 scout callers 'OrderService::place'
@@ -24,26 +24,26 @@ OrderService::place  app/Services/OrderService.php:42
 └─ RetryFailedOrders::handle  [call]  app/Jobs/RetryFailedOrders.php:18
 ```
 
-## Cài đặt
+## Install
 
-Cần Rust ([rustup.rs](https://rustup.rs)).
+Requires Rust ([rustup.rs](https://rustup.rs)).
 
 ```bash
 git clone https://github.com/robertspace/scout.git ~/www/scout && ~/www/scout/install.sh
 ```
 
-Lệnh này tạo lệnh `scout`, gắn MCP server và hook cho Claude Code, Codex. Gỡ bằng `scout uninstall`.
+This installs the `scout` command and wires up the MCP server and hooks for Claude Code and Codex. Remove everything with `scout uninstall`.
 
-## Dùng
+## Usage
 
 ```bash
-scout callers 'OrderService::place'               # PHP: tên class
-scout callers 'src/utils/price.js#formatPrice'    # JS/TS/Python/Rust: file#tên
-scout callers app/Services/OrderService.php:57    # từ stack trace
-scout locate  app/Services/OrderService.php:57    # dòng này thuộc hàm nào
-scout status                                      # trạng thái, tiến trình nền
+scout callers 'OrderService::place'               # PHP: class name
+scout callers 'src/utils/price.js#formatPrice'    # JS/TS/Python/Rust: file#name
+scout callers app/Services/OrderService.php:57    # from a stack trace
+scout locate  app/Services/OrderService.php:57    # which function owns this line
+scout status                                      # setup and background processes
 ```
 
-Mỗi người gọi có mức chắc chắn `exact`, `likely` hoặc `unresolved`.
+Every caller comes with a confidence level: `exact`, `likely` or `unresolved`.
 
-Chi tiết cách hoạt động, hook, giới hạn theo ngôn ngữ: [docs/usage.md](docs/usage.md).
+How it works, hooks and per-language limits: [docs/usage.md](docs/usage.md) (Vietnamese).
