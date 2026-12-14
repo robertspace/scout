@@ -46,4 +46,4 @@ scout status                                      # setup and background process
 
 Every caller comes with a confidence level: `exact`, `likely` or `unresolved`.
 
-How it works, hooks and per-language limits: [docs/usage.md](docs/usage.md) (Vietnamese).
+How it works, hooks and per-language limits: [docs/usage.md](docs/usage.md).

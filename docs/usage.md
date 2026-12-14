@@ -1,188 +1,187 @@
-# Hướng dẫn sử dụng
+# Usage guide
 
-## Cách hoạt động
+## How it works
 
 ```
-scout callers X ──► tiến trình nền của dự án ──► driver theo ngôn ngữ ──► cây người gọi
-   (CLI / MCP)        (theo dõi file vừa lưu,      (PHP · Laravel · JS/TS ·      + lối vào bị ảnh hưởng
-                       cache câu trả lời)           Python · rust-analyzer)
+scout callers X ──► per-project daemon ──► per-language driver ──► caller tree
+   (CLI / MCP)       (watches saved files,   (PHP · Laravel · JS/TS ·     + affected entry points
+                      caches answers)         Python · rust-analyzer)
 ```
 
-- Lần hỏi đầu, scout khởi động một tiến trình nền cho dự án. Nó tự tắt sau 10 phút không ai hỏi để trả RAM; phiên sau Python/JS/PHP khởi động lại nhanh nhờ cache, Rust lớn 15–40 giây.
-- Tiến trình nền để ý file nào bạn vừa lưu và cập nhật ngay, nên lúc bạn hỏi thì phần lớn việc đã xong. Mỗi lần hỏi nó vẫn kiểm lại nhanh toàn bộ file.
-- Hỏi lại lần hai gần như tức thì: câu trả lời được giữ tới khi file liên quan đổi.
-- Tiến trình nền của backend Laravel 10.000 file (5.300 file PHP) giữ khoảng 600 MB khi khởi động từ cache: PHP giữ kết quả đọc ở định dạng igbinary (tên lặp lại chỉ giữ một bản), mã PHP đã biên dịch nằm trên đĩa (`~/.cache/scout/php-opcache`, tự xoá khi quá 512 MB) thay vì trong bộ nhớ chung, và tiến trình con chờ sẵn được fork lại sau warm-up để không giữ bản sao cũ của bộ nhớ.
-- Python, JavaScript/TypeScript và PHP lưu kết quả đọc file vào `~/.cache/scout` (vài MB đến vài chục MB mỗi dự án). Lần hỏi đầu của phiên sau từ 11–15 giây còn khoảng 1 giây trên dự án 6.000–8.000 file; backend Laravel 5.000 file từ khoảng 90 giây còn khoảng 10 giây. File đổi trong lúc tiến trình nền tắt vẫn được đọc lại. `scout status` báo dung lượng, `scout uninstall` xoá nó.
-- Git worktree mới của một dự án PHP đã có cache: scout lấy kết quả đọc của worktree anh em mới nhất làm điểm xuất phát, rồi chỉ đọc lại những file khác. Backend Laravel 5.000 file: CPU warm-up từ khoảng 29 giây còn 1–5 giây, kết quả giống hệt khi đọc từ đầu.
-- Nhiều dự án cùng khởi động không giành hết máy. Việc đọc cả dự án lúc khởi động chờ một trong các "slot" chung của máy (mặc định nửa số nhân), và không chạy khi RAM trống dưới 1,5 GB. Khi tổng RAM của mọi tiến trình nền vượt ngân sách (mặc định 40 % RAM máy), tiến trình lâu không được hỏi nhất bị tắt. Tiến trình đang trả lời hay vừa được hỏi trong 1 phút thì không bao giờ bị tắt.
+- On the first query, scout starts a background daemon for the project. It shuts itself down after 10 idle minutes to free RAM; the next session restarts Python/JS/PHP quickly from cache, while large Rust projects take 15–40 seconds.
+- The daemon notices files as you save them and updates right away, so most of the work is already done when you ask. Every query still runs a quick check over all files.
+- Asking again is near-instant: answers are kept until a relevant file changes.
+- For a 10,000-file Laravel backend (5,300 PHP files), the daemon holds about 600 MB when started from cache: PHP keeps parse results in igbinary format (repeated names stored once), compiled PHP code lives on disk (`~/.cache/scout/php-opcache`, pruned above 512 MB) instead of shared memory, and the pre-forked worker is re-forked after warm-up so it does not hold a stale copy of memory.
+- Python, JavaScript/TypeScript and PHP store parse results in `~/.cache/scout` (a few MB to a few tens of MB per project). The first query of a new session drops from 11–15 seconds to about 1 second on 6,000–8,000-file projects, and from about 90 seconds to about 10 seconds on a 5,000-file Laravel backend. Files changed while the daemon was off are still re-read. `scout status` reports the cache size; `scout uninstall` removes it.
+- A new git worktree of a PHP project that already has a cache starts from the parse results of its most recent sibling worktree and only re-reads files that differ. On a 5,000-file Laravel backend, warm-up CPU drops from about 29 seconds to 1–5 seconds, with identical results.
+- Several projects starting at once do not take over the machine. Whole-project indexing at startup waits for one of the machine-wide slots (half the cores by default) and does not run when free RAM is below 1.5 GB. When the daemons together exceed the memory budget (40% of RAM by default), the one idle the longest is shut down. A daemon that is answering, or was asked within the last minute, is never shut down.
 
-Mỗi ngôn ngữ hiểu code bằng công cụ của chính nó:
+Each language is understood by its own tooling:
 
-| Ngôn ngữ | Bộ phân tích |
+| Language | Analyzer |
 |---|---|
-| PHP | tokenizer và Reflection của PHP |
-| Laravel | khởi động app thật để đọc route, sự kiện, lệnh |
-| JavaScript, TypeScript, React, Vue, Svelte, MDX | parser TypeScript, trình dịch Vue/Svelte, cấu hình Vite của dự án (alias, component tự import, file vào) |
-| Python | `ast` của CPython, không cần cài thêm |
+| PHP | PHP's own tokenizer and Reflection |
+| Laravel | boots the real app to read routes, events and commands |
+| JavaScript, TypeScript, React, Vue, Svelte, MDX | the TypeScript parser, the Vue/Svelte compilers, the project's Vite config (aliases, auto-imported components, entry files) |
+| Python | CPython's `ast`, nothing extra to install |
 | Rust | `rust-analyzer` (`rustup component add rust-analyzer`) |
 
-## Tính năng
+## Features
 
-- [x] `scout callers` theo tên hàm, theo `file#tên`, hoặc theo `file:dòng` lấy từ stack trace
-- [x] `scout locate file:dòng`: dòng này thuộc hàm nào
-- [x] Cây người gọi đi tới lối vào: route, lệnh artisan, sự kiện, lịch chạy, code nằm thẳng trong file
-- [x] Ba mức chắc chắn: `exact`, `likely`, `unresolved`
-- [x] `--compact` cho hàm dùng khắp nơi; `--tests` để liệt kê cả chỗ gọi trong test
-- [x] Laravel: scope, accessor, middleware, form request, policy, facade, `__call`, macro
-- [x] Monorepo pnpm, yarn, bun, npm workspace: import gói nội bộ được nối tới file nguồn qua `exports`/`types`/`main`
-- [x] Lời gọi ngầm của Python (`with`, `for`, `len(x)`, `__getattr__`...) và Rust (`?`, `Display`, `Iterator`, `Deref`...)
-- [x] `scout locate file:dòng,dòng,…`: các hàm quanh nhiều dòng một lần
-- [x] MCP server (`callers`, `locate`) và hook cho Claude Code: người gọi của hàm sắp sửa (trước `Edit`), của dòng stack trace hay `Class::method` trong prompt, của hàm vừa đổi dù đổi bằng cách nào, nhắc một lần cuối lượt
-- [x] Ngôn ngữ khác (C/C++, Java, C#, Go...): mọi chỗ gọi theo tên, gắn `unresolved`
+- [x] `scout callers` by function name, by `file#name`, or by `file:line` from a stack trace
+- [x] `scout locate file:line`: which function owns this line
+- [x] Caller trees that reach entry points: routes, artisan commands, events, schedules, top-level file code
+- [x] Three confidence levels: `exact`, `likely`, `unresolved`
+- [x] `--compact` for widely used functions; `--tests` to list call sites in tests too
+- [x] Laravel: scopes, accessors, middleware, form requests, policies, facades, `__call`, macros
+- [x] pnpm, yarn, bun and npm workspace monorepos: internal package imports resolve to source files via `exports`/`types`/`main`
+- [x] Implicit calls in Python (`with`, `for`, `len(x)`, `__getattr__`...) and Rust (`?`, `Display`, `Iterator`, `Deref`...)
+- [x] `scout locate file:line,line,…`: functions around several lines at once
+- [x] MCP server (`callers`, `locate`) and Claude Code hooks: callers of the function about to be edited (before `Edit`), of a stack trace line or `Class::method` in the prompt, of any function just changed however it was changed, plus one reminder at the end of the turn
+- [x] Other languages (C/C++, Java, C#, Go...): every call site by name, marked `unresolved`
 
-## Cài đặt
+## Install
 
-Cần Rust (`cargo`, cài ở https://rustup.rs). Rồi:
+Requires Rust (`cargo`, from https://rustup.rs). Then:
 
 ```bash
 git clone https://github.com/robertspace/scout.git ~/www/scout && ~/www/scout/install.sh
 ```
 
-Lệnh này build công cụ rồi chạy `scout setup`, làm trọn mọi bước:
+This builds the tool and runs `scout setup`, which does everything:
 
-- tạo lệnh `scout` trong `~/.local/bin`;
-- gắn MCP server cho Claude Code và Codex (agent khác: thêm MCP server chạy `scout mcp`);
-- gắn hook cho Claude Code:
-  - phiên vừa mở: tiến trình nền của repo bắt đầu đọc code, và scout ghi lại commit gốc để biết phiên này đổi gì;
-  - người dùng gửi prompt: tiến trình nền đã tự tắt vì rảnh được bật lại; prompt có dòng stack trace (`app/X.php:57`, `X.php(57)` của PHP, `File "x.py", line 57` của Python, kể cả đường dẫn của máy chủ như `/var/www/html/app/...`, bỏ qua frame trong `vendor`/`node_modules`) hay `Class::method`/`Class@method`, hay tên hàm viết trong dấu `` ` `` (`` `toSearchSlug` ``), thì agent nhận người gọi của chỗ đó ngay cùng prompt (tối đa 3 chỗ, dòng stack trace trước);
-  - trước khi agent sửa bằng `Edit`/`MultiEdit`, hay ghi đè cả file bằng `Write`: scout tìm hàm chứa đoạn sắp bị thay (với `Write`: các dòng khác giữa file hiện tại và nội dung mới) và đưa người gọi trực tiếp của nó, để agent sửa khi đã biết ai phụ thuộc. Hàm sắp bị xoá hay đổi tên cũng được hỏi lúc nó còn tên cũ. Server ấm: khoảng 60–90 ms; không bao giờ giữ lần sửa quá 1,5 giây;
-  - sau mỗi lần agent đổi code, dù bằng `Edit`, `Write` hay một lệnh shell (`sed -i`, script Python): scout so file với commit gốc, tìm hàm quanh các dòng đổi và đưa ngay danh sách người gọi của hàm agent chưa xem. Lệnh shell không đổi file nào chỉ tốn một lần `git status`;
-  - trước khi agent kết thúc lượt (gồm cả thay đổi do subagent làm): nếu còn hàm đã đổi trong phiên mà agent chưa xem người gọi, scout đưa danh sách đó và agent đi tiếp một vòng để kiểm. Mỗi hàm chỉ được nhắc một lần, kể cả khi agent đã commit giữa chừng;
-  - agent grep một tên hàm (kể cả trong `$( … )` hay nhiều lần tìm nối nhau): nó nhận thêm danh sách người gọi chính xác. Lệnh grep vẫn chạy như thường, hook chỉ thêm 15 ms ở trung vị và không bao giờ quá 1,5 giây; grep lọc output của lệnh khác hay tìm trong `.env`, `.md`, `.json` thì bị bỏ qua. Lần grep đầu tiên trong một repo chưa có tiến trình nền sẽ bật nó lên, nên có thể chưa kèm kết quả;
-  - agent tự hỏi `callers` (MCP hay CLI) thì hàm đó được tính là đã xem; hàm đã được đưa ở bước nào thì không được nhắc lại ở bước sau;
-  - mỗi lần hook đưa được người gọi cho agent, người dùng thấy một dòng như `scout: callers of App\Services\OrderService::place given to Claude`;
-- thêm vài dòng hướng dẫn vào `~/.claude/CLAUDE.md` và `~/.codex/AGENTS.md`;
-- cài bộ đọc JavaScript dự phòng cho dự án không có `typescript` riêng;
-- báo máy có những gì để phân tích code (PHP, Node, Python, rust-analyzer).
+- creates the `scout` command in `~/.local/bin`;
+- registers the MCP server for Claude Code and Codex (other agents: add an MCP server that runs `scout mcp`);
+- installs Claude Code hooks:
+  - session start: the repo's daemon starts indexing, and scout records the base commit to know what this session changes;
+  - user prompt: a daemon that shut down while idle is restarted; if the prompt contains a stack trace line (`app/X.php:57`, PHP's `X.php(57)`, Python's `File "x.py", line 57`, including server paths such as `/var/www/html/app/...`, skipping frames in `vendor`/`node_modules`), a `Class::method`/`Class@method`, or a function name in backticks (`` `toSearchSlug` ``), the agent receives its callers along with the prompt (up to 3 locations, stack trace lines first);
+  - before the agent edits with `Edit`/`MultiEdit`, or overwrites a file with `Write`: scout finds the function containing the text about to be replaced (for `Write`: the lines that differ between the current file and the new content) and provides its direct callers, so the agent edits knowing what depends on it. A function about to be deleted or renamed is looked up while it still has its old name. Warm daemon: about 60–90 ms; an edit is never held for more than 1.5 seconds;
+  - after every code change by the agent, whether through `Edit`, `Write` or a shell command (`sed -i`, a Python script): scout diffs files against the base commit, finds the functions around the changed lines and immediately provides callers for the ones the agent has not seen yet. A shell command that changes no files costs a single `git status`;
+  - before the agent ends its turn (including changes made by subagents): if any function changed in the session still has unseen callers, scout lists them and the agent goes one more round to check. Each function is mentioned only once, even if the agent committed in between;
+  - the agent greps for a function name (including inside `$( … )` or chained searches): it also receives the exact caller list. The grep still runs normally; the hook adds 15 ms at the median and never more than 1.5 seconds. Greps that filter another command's output or search `.env`, `.md` or `.json` files are skipped. The first grep in a repo without a running daemon starts it, so it may not include results yet;
+  - when the agent asks for `callers` itself (MCP or CLI), that function counts as seen; a function provided at one step is not repeated at a later one;
+  - every time a hook hands callers to the agent, the user sees a line such as `scout: callers of App\Services\OrderService::place given to Claude`;
+- adds a few lines of guidance to `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`;
+- installs a fallback JavaScript parser for projects without their own `typescript`;
+- reports which code analyzers the machine has (PHP, Node, Python, rust-analyzer).
 
 > [!TIP]
-> Muốn xem trước mà không thay đổi gì: `install.sh --dry-run`.
+> To preview without changing anything: `install.sh --dry-run`.
 
-### Quản lý
+### Management
 
 ```bash
-scout status          # đã gắn vào đâu, tiến trình nền nào đang chạy
-scout stop [repo]     # dừng tiến trình nền (lần hỏi sau tự chạy lại)
-scout logs [repo]     # cuối log của tiến trình nền
-scout update          # kéo code mới của công cụ, build lại, cài lại
-scout uninstall       # gỡ mọi thứ setup đã thêm
+scout status          # what is wired up, which daemons are running
+scout stop [repo]     # stop the daemon (the next query restarts it)
+scout logs [repo]     # tail of the daemon log
+scout update          # pull the latest tool code, rebuild, reinstall
+scout uninstall       # remove everything setup added
 ```
 
-`scout stop` dừng cả các bộ phân tích tiến trình nền đã mở, kể cả `rust-analyzer` đang nạp dở.
+`scout stop` also stops the language analyzers the daemon opened, including a `rust-analyzer` that is still loading.
 
-`scout status` còn báo RAM của từng tiến trình nền, số slot đang dùng, và theo từng ngày: hook đã thêm được danh sách người gọi vào bao nhiêu phần trăm lần agent tìm kiếm hay đổi code, và ở bao nhiêu phần trăm lần kết thúc lượt agent đã xem người gọi của mọi hàm nó đổi (`finish … all-shown`), kèm lý do những lần không đạt. Có thể chỉnh bằng biến môi trường:
+`scout status` also reports each daemon's RAM, slots in use, and, per day: the percentage of agent searches and code changes the hooks enriched with callers, and the percentage of turn endings where the agent had seen the callers of every function it changed (`finish … all-shown`), with reasons for the misses. Tunable through environment variables:
 
-| Biến | Mặc định | Ý nghĩa |
+| Variable | Default | Meaning |
 |---|---|---|
-| `SCOUT_MAX_WORKERS` | nửa số nhân | số việc đọc dự án chạy cùng lúc trên cả máy; `0` = không giới hạn |
-| `SCOUT_MIN_AVAILABLE_MB` | `1536` | RAM trống tối thiểu để bắt đầu một việc đọc |
-| `SCOUT_MEMORY_BUDGET` | 40 % RAM máy (MB) | trần RAM của mọi tiến trình nền cộng lại; `0` = không giới hạn |
+| `SCOUT_MAX_WORKERS` | half the cores | concurrent project indexing jobs machine-wide; `0` = unlimited |
+| `SCOUT_MIN_AVAILABLE_MB` | `1536` | minimum free RAM to start an indexing job |
+| `SCOUT_MEMORY_BUDGET` | 40% of RAM (MB) | RAM ceiling for all daemons combined; `0` = unlimited |
 
-`scout setup` còn cài skill `scout` cho Claude Code (`~/.claude/skills/scout/SKILL.md`) và đăng ký MCP với `alwaysLoad`, để tool `callers` được nạp cùng phiên thay vì nằm trong danh sách phải tìm mới dùng được.
+`scout setup` also installs the `scout` skill for Claude Code (`~/.claude/skills/scout/SKILL.md`) and registers the MCP server with `alwaysLoad`, so the `callers` tool loads with the session instead of sitting in the list of tools that must be searched for first.
 
-## Cách hỏi
+## Querying
 
-PHP dùng tên class:
+PHP uses class names:
 
 ```bash
 scout callers 'OrderService::place'
 ```
 
-Đang cầm một dòng trong stack trace? Hỏi thẳng bằng file và số dòng:
+Holding a stack trace line? Ask directly with file and line number:
 
 ```bash
 scout callers app/Services/OrderService.php:57
-scout locate  app/Services/OrderService.php:57    # chỉ hỏi dòng này thuộc hàm nào
+scout locate  app/Services/OrderService.php:57    # only which function owns this line
 ```
 
-JavaScript, TypeScript, Vue, Svelte, React, Python và Rust viết symbol dạng `file#tên`:
+JavaScript, TypeScript, Vue, Svelte, React, Python and Rust use `file#name` symbols:
 
 ```bash
 scout callers 'src/utils/price.js#formatPrice'
-scout callers 'src/components/CartItem.vue#default'   # ai đang dùng component này
-scout callers 'app/billing.py#Invoice.total'           # method của class
-scout callers 'src/cart.rs#Cart::add'                  # Rust dùng `::` như trong code
-scout callers formatPrice                              # hoặc chỉ tên, nếu không trùng
+scout callers 'src/components/CartItem.vue#default'   # who uses this component
+scout callers 'app/billing.py#Invoice.total'           # a class method
+scout callers 'src/cart.rs#Cart::add'                  # Rust uses `::` as in code
+scout callers formatPrice                              # or just the name, if unique
 ```
 
-- `--tests`: liệt kê cả chỗ gọi nằm trong test (mặc định chỉ đếm).
-- `--compact`: hàm dùng khắp nơi thì cây có thể dài hàng nghìn dòng. Bản gọn cho người gọi trực tiếp kèm dòng code, rồi mọi chỗ khác bị ảnh hưởng gom theo file, rồi các dòng cần đọc tay. Agent dùng qua MCP nhận bản gọn này mặc định.
-- `--depth`: giới hạn độ sâu của cây.
+- `--tests`: also list call sites in tests (by default they are only counted).
+- `--compact`: a widely used function can produce a tree thousands of lines long. The compact form gives direct callers with their code line, then every other affected location grouped by file, then the lines that need manual reading. Agents using MCP get the compact form by default.
+- `--depth`: limit the tree depth.
 
-## Đọc kết quả
+## Reading results
 
-Mỗi dòng cho biết **ai gọi**, **chắc chắn tới đâu**, và **ở chỗ nào**:
+Each line tells you **who calls**, **how certain** it is, and **where**:
 
-| Mức | Nghĩa |
+| Level | Meaning |
 |---|---|
-| `exact` | chắc chắn, vì kiểu dữ liệu được khai báo rõ |
-| `likely` | gần như chắc, ví dụ gọi qua class cha hoặc interface |
-| `unresolved` | tool không đoán được biến đó là gì, nên vẫn liệt kê để bạn tự nhìn qua |
+| `exact` | certain, because the type is declared explicitly |
+| `likely` | almost certain, e.g. a call through a parent class or interface |
+| `unresolved` | the tool cannot tell what the variable is, so it is still listed for you to check |
 
-- "Affected entry points" là những lối vào bị ảnh hưởng: route, lệnh artisan, sự kiện, lịch chạy. Code nằm thẳng trong file (không trong hàm nào, như `routes/console.php`) chạy khi file được nạp, nên cũng được tính là lối vào.
-- Đuôi `#a1f3` là dấu vân tay của dòng code đó. Sửa dòng ấy thì dấu vân tay đổi, nên dễ biết kết quả cũ còn khớp hay không.
-- Hỏi một tên không tồn tại (gõ sai, đã xoá) thì ra `Not found`.
+- "Affected entry points" are the entry points impacted: routes, artisan commands, events, schedules. Top-level file code (outside any function, as in `routes/console.php`) runs when the file loads, so it also counts as an entry point.
+- The `#a1f3` suffix is a fingerprint of that code line. Editing the line changes the fingerprint, so it is easy to tell whether an older result still matches.
+- Asking for a name that does not exist (typo, deleted) returns `Not found`.
 
-## Giới hạn
+## Limits
 
-scout nói thẳng chỗ nó không chắc thay vì im lặng bỏ qua.
+scout says plainly where it is unsure instead of silently skipping.
 
-### Mọi ngôn ngữ
+### All languages
 
-- Code gọi hàm bằng tên lấy từ biến, kiểu `$obj->$tenHam()` hay `$tenClass::taoMoi()`, thì không công cụ nào đoán chắc được. Những chỗ này luôn được liệt kê `unresolved`.
-- Gọi qua một đối tượng không rõ từ đâu ra (`item.save()` khi `item` được truyền vào từ chỗ khác) thì tool chỉ biết theo tên, nên liệt kê `unresolved`. Với PHP, dòng như vậy chỉ được liệt kê ở file có nhắc tên class (nếu không, mọi `->save()` trong dự án sẽ hiện ra). Riêng kết quả của một hàm trong dự án (`const { save } = useCart()`, `const cart = useCart(); cart.add()`) thì tool lần theo được.
-- Hook theo dõi thay đổi chỉ thấy hàm còn trong code: hàm bị xoá hẳn hay đổi tên thì chỉ hàm bao quanh chỗ xoá được hỏi, người gọi của tên cũ phải hỏi tay. File mới (chưa có ở commit gốc của phiên) không được hỏi, vì trước phiên chưa ai gọi nó. Lệnh shell sửa file ở một repo khác thư mục làm việc chỉ được thấy khi phiên đã từng sửa repo đó bằng `Edit`/`Write`. Agent đụng vào một file đã sửa dở từ trước phiên thì cả thay đổi cũ trong file đó cũng được hỏi.
-- Import trỏ vào chính dự án mà không tìm ra file (đường dẫn sai, gói chưa build) thì các lời gọi qua nó vẫn được liệt kê `unresolved`, không bị bỏ.
-- Một câu hỏi rất rộng (không giới hạn `--depth` trên hàm dùng khắp nơi) dừng sau 10 giây, trả phần đã đi được và nói rõ chỗ bị cắt; hỏi tiếp về một người gọi trong đó để đi sâu hơn. Nếu bạn ngắt lệnh, tiến trình nền dừng câu đó ngay, không bắt câu sau phải chờ.
-- Nếu một bộ phân tích ngôn ngữ bị kẹt (không làm gì suốt 20 giây), scout khởi động lại nó và hỏi lại một lần. Vẫn kẹt thì câu trả lời có thêm cảnh báo ngôn ngữ đó chưa trả lời được, thay vì treo mãi.
+- Calls through a name held in a variable, such as `$obj->$method()` or `$class::create()`, cannot be resolved with certainty by any tool. They are always listed as `unresolved`.
+- Calls on an object of unknown origin (`item.save()` where `item` is passed in from elsewhere) are matched by name only, so they are listed as `unresolved`. For PHP, such lines are only listed in files that mention the class name (otherwise every `->save()` in the project would show up). Results of a project function (`const { save } = useCart()`, `const cart = useCart(); cart.add()`) are traced.
+- The change-tracking hooks only see functions that still exist: for a deleted or renamed function, only the enclosing function of the deletion is looked up, and callers of the old name must be queried by hand. New files (absent from the session's base commit) are not looked up, since nothing called them before the session. Shell commands that edit files in a repo other than the working directory are only seen once the session has edited that repo with `Edit`/`Write`. When the agent touches a file that already had uncommitted changes before the session, those older changes are looked up too.
+- Imports that point into the project but resolve to no file (wrong path, unbuilt package) still have their calls listed as `unresolved`, not dropped.
+- A very broad query (no `--depth` on a widely used function) stops after 10 seconds, returns what it has walked so far and states where it was cut; query one of those callers to go deeper. If you interrupt the command, the daemon abandons that query immediately so the next one does not wait.
+- If a language analyzer hangs (no progress for 20 seconds), scout restarts it and retries once. If it still hangs, the answer carries a warning that the language could not answer, instead of hanging forever.
 
-### PHP và Laravel
+### PHP and Laravel
 
-- Hàm được cất vào thuộc tính để gọi sau (`$this->xuLy = [$this, 'guiThu']`) là `unresolved`: ai gọi nó là chỗ đọc thuộc tính đó.
-- Method trong class vô danh (`new class extends Mau { ... }`) có tên dạng `ClassBaoNgoai@anonymous_<dòng>::tenHam`. Người gọi của nó là người gọi cùng method ở class cha hoặc interface, gắn `likely`.
-- Nếu một file làm PHP dừng hẳn khi nạp (ví dụ một method khai báo hai lần), scout báo rõ file đó và những file phụ thuộc nó chưa phân tích được, các file khác vẫn trả lời; sửa xong thì lần đổi file kế tiếp đọc lại chúng. File thuộc phần test chỉ được báo khi bạn hỏi kèm `--tests`.
-- Class có `__call` chuyển lời gọi đi (JSON resource sang model) và docblock `@mixin X`: method nó không khai báo được nối tới `X`, gắn `likely`.
-- Git worktree có `vendor/` là symlink sang checkout khác: class của chính dự án vẫn được nạp từ worktree, không phải từ nhánh của checkout kia.
-- Laravel gọi nhiều thứ theo quy ước, không viết tên ra. Tool nối được: scope `scopeDangBan` ← `->dangBan()`, accessor `getHoTenAttribute` ← `->ho_ten`, middleware ← các route nó gắn (gom thành một dòng khi nhiều), form request ← action nhận nó, policy ← `authorize('sua', ...)`/`can(...)`, class phía sau facade ← `Cache::remember(...)`, `__call` ← lời gọi method không khai báo, macro (`Builder::macro('tenMacro', ...)` thành method `Builder::tenMacro`) ← mọi `->tenMacro(`.
-- Dự án lớn: lần đầu tiến trình nền đọc hết mọi file (khoảng 30 giây với 5.000 file). Câu hỏi đến trong lúc đó vẫn đúng nhưng mất vài giây; sau đó mỗi câu vài chục mili giây.
-- PHP dùng `rg` (ripgrep) để tìm file nhanh nếu máy có; không có thì scout dựng một lần chỉ mục từ → file (khoảng 0,7 giây với 5.000 file) và chỉ đọc những file có chữ cần tìm, cùng kết quả.
-- Laravel: scout khởi động app thật bằng `.env` của dự án, nên app nào truy vấn database lúc khởi động thì scout cũng truy vấn database đó. Khởi động lỗi (ví dụ không vào được database) thì route, sự kiện, lệnh không được nối và câu trả lời có cảnh báo; scout thử lại khi có file đổi hoặc sau 30 giây.
-- Trên Windows, PHP không có `pcntl`: scout vẫn đúng nhưng sau mỗi lần sửa file PHP sẽ chậm (driver PHP khởi động lại).
+- A function stored in a property to call later (`$this->handler = [$this, 'sendMail']`) is `unresolved`: its callers are the places that read that property.
+- Methods in anonymous classes (`new class extends Base { ... }`) are named `OuterClass@anonymous_<line>::method`. Their callers are the callers of the same method on the parent class or interface, marked `likely`.
+- If a file makes PHP abort while loading (for example a method declared twice), scout names that file and the files depending on it that could not be analyzed; other files still answer. Once fixed, the next file change re-reads them. Test files are only reported when you query with `--tests`.
+- Classes whose `__call` forwards calls (JSON resource to model) and `@mixin X` docblocks: methods they do not declare resolve to `X`, marked `likely`.
+- Git worktrees whose `vendor/` is a symlink to another checkout: the project's own classes still load from the worktree, not from the other checkout's branch.
+- Laravel calls many things by convention, without naming them. The tool resolves: scope `scopeActive` ← `->active()`, accessor `getFullNameAttribute` ← `->full_name`, middleware ← the routes it is attached to (grouped into one line when many), form request ← the action that receives it, policy ← `authorize('update', ...)`/`can(...)`, the class behind a facade ← `Cache::remember(...)`, `__call` ← calls to undeclared methods, macros (`Builder::macro('myMacro', ...)` becomes method `Builder::myMacro`) ← every `->myMacro(`.
+- Large projects: on first start the daemon reads every file (about 30 seconds for 5,000 files). Queries arriving meanwhile are still correct but take a few seconds; after that, each query takes tens of milliseconds.
+- PHP uses `rg` (ripgrep) to find files quickly when available; otherwise scout builds a one-time word → file index (about 0.7 seconds for 5,000 files) and only reads files containing the searched word, with the same results.
+- Laravel: scout boots the real app with the project's `.env`, so if the app queries the database at boot, scout does too. If boot fails (for example the database is unreachable), routes, events and commands are not linked and the answer carries a warning; scout retries on the next file change or after 30 seconds.
+- On Windows, PHP has no `pcntl`: scout is still correct but slower after each PHP file edit (the PHP driver restarts).
 
-### JavaScript, TypeScript và MDX
+### JavaScript, TypeScript and MDX
 
-- Monorepo: `import { x } from '@cty/utils'` được nối tới file nguồn của gói đó qua `exports`/`types`/`main`; `./util.js` kiểu ESM của TypeScript được hiểu là `./util.ts`.
-- MDX: chỉ đọc phần `import`/`export` và các thẻ component (`<Callout>`); biểu thức `{...}` giữa văn bản thì không.
+- Monorepos: `import { x } from '@acme/utils'` resolves to that package's source file via `exports`/`types`/`main`; TypeScript ESM-style `./util.js` is understood as `./util.ts`.
+- MDX: only `import`/`export` statements and component tags (`<Callout>`) are read; `{...}` expressions inside prose are not.
 
 ### Python
 
-- Lời gọi ngầm `with X()`, `for x in X()`, `x()`, `len(x)`/`str(x)`/..., `x.thuoc_tinh_khong_co` được nối tới `__enter__`/`__exit__`, `__iter__`, `__call__`, `__len__`/`__str__`/..., `__getattr__`.
-- Tiến trình nền đọc trước toàn bộ dự án bằng vài tiến trình con (khoảng 12 giây với 8.400 file).
+- Implicit calls `with X()`, `for x in X()`, `x()`, `len(x)`/`str(x)`/..., `x.missing_attribute` resolve to `__enter__`/`__exit__`, `__iter__`, `__call__`, `__len__`/`__str__`/..., `__getattr__`.
+- The daemon pre-indexes the whole project with a few worker processes (about 12 seconds for 8,400 files).
 
 ### Rust
 
-- `rust-analyzer` chỉ được bật khi có câu hỏi về file `.rs` (dự án chủ yếu TypeScript có kèm một crate không phải trả giá cho nó). Lần hỏi Rust đầu chờ nó dựng chỉ mục (15–45 giây với workspace 5.000 file), và nó giữ vài GB RAM (khoảng 4–6,5 GB với workspace đó).
-- Trong workspace nhiều crate, lời gọi trùng tên nằm ở crate không phụ thuộc crate đích được loại ngay từ `Cargo.toml`. Lần hỏi đầu cho một hàm dùng rộng có thể mất vài giây; hỏi lại thì nhanh.
-- Hỏi ngay trong tích tắc vừa lưu một file lớn mất khoảng 0,5–1 giây (rust-analyzer phân tích lại); hỏi sau đó một giây thì vài chục mili giây.
-- Lời gọi ngầm được liệt kê `unresolved` trong hàm có nhắc kiểu đích: `?`/`.into()` cho `From`, `{}`/`.to_string()` cho `Display`, `{:?}` cho `Debug`, `for ... in` cho `Iterator`/`IntoIterator`, `*x` cho `Deref`.
-- Hàm do `macro_rules!` sinh ra có tên dạng `file.rs#ten@dong` (dòng viết `fn ten` trong macro).
-- scout chỉ đọc code, không chạy build script hay proc-macro của dự án, và không tự tải toolchain mà `rust-toolchain.toml` ghim (máy thiếu toolchain đó thì câu trả lời kèm cảnh báo). Code chỉ biên dịch trên hệ điều hành khác (`#[cfg(windows)]`) được liệt kê `unresolved`.
+- `rust-analyzer` only starts when a query touches a `.rs` file (a mostly TypeScript project with one crate does not pay for it). The first Rust query waits for it to build its index (15–45 seconds on a 5,000-file workspace), and it holds several GB of RAM (about 4–6.5 GB on that workspace).
+- In multi-crate workspaces, same-named calls in crates that do not depend on the target crate are excluded up front using `Cargo.toml`. The first query for a widely used function may take a few seconds; repeat queries are fast.
+- Querying the instant after saving a large file takes about 0.5–1 second (rust-analyzer re-analyzes); a second later it takes tens of milliseconds.
+- Implicit calls are listed as `unresolved` in functions that mention the target type: `?`/`.into()` for `From`, `{}`/`.to_string()` for `Display`, `{:?}` for `Debug`, `for ... in` for `Iterator`/`IntoIterator`, `*x` for `Deref`.
+- Functions generated by `macro_rules!` are named `file.rs#name@line` (the line where `fn name` is written in the macro).
+- scout only reads code: it does not run the project's build scripts or proc macros, and does not download the toolchain pinned by `rust-toolchain.toml` (if it is missing, answers carry a warning). Code that only compiles on another OS (`#[cfg(windows)]`) is listed as `unresolved`.
 
-## Công nghệ
+## Technology
 
-Rust (CLI, tiến trình nền, MCP) · driver PHP, Node.js, Python · [`rust-analyzer`](https://rust-analyzer.github.io) · [`notify`](https://github.com/notify-rs/notify) theo dõi file · [`ignore`](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) duyệt cây thư mục
+Rust (CLI, daemon, MCP) · PHP, Node.js and Python drivers · [`rust-analyzer`](https://rust-analyzer.github.io) · [`notify`](https://github.com/notify-rs/notify) for file watching · [`ignore`](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) for directory walking
 
-## Đóng góp
+## Contributing
 
-Mỗi ngôn ngữ là một driver trong `drivers/<ngôn ngữ>/` (khai báo ở `driver.json`), phần Rust trong `src/` lo tiến trình nền, cache và cây người gọi. Mở issue hoặc PR vào nhánh `main`.
-
+Each language is a driver in `drivers/<language>/` (declared in `driver.json`); the Rust code in `src/` handles the daemon, caching and caller trees. Open an issue or a PR against `main`.
