@@ -61,9 +61,10 @@ jobs:
           merge-multiple: true
       - run: node npm/build-packages.mjs main
       # The binaries first: the main package names them, and must not be installable before they are.
+      # Paths start with `./`: npm reads `packed/x.tgz` as the GitHub repository `packed/x.tgz`.
       - name: Publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          for package in packed/*.tgz; do npm publish "$package" --access public; done
-          npm publish dist/npm/*/ --access public
+          for package in ./packed/*.tgz; do npm publish "$package" --access public; done
+          npm publish ./dist/npm/*/ --access public
