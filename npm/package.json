@@ -1,0 +1,18 @@
+{
+  "name": "scout-callers",
+  "version": "0.0.0",
+  "description": "Every caller of a function, walked back to the routes, commands and events a change affects. CLI and MCP server for AI agents.",
+  "keywords": ["callers", "call-graph", "impact-analysis", "mcp", "claude-code", "php", "laravel", "typescript", "python", "rust"],
+  "homepage": "https://github.com/robertspace/scout",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/robertspace/scout.git"
+  },
+  "bin": {
+    "scout": "scout.js"
+  },
+  "files": ["scout.js", "README.md"],
+  "engines": {
+    "node": ">=18"
+  }
+}

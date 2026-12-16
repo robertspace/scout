@@ -1,0 +1,69 @@
+# Pushing a tag `v<version>` (the version in Cargo.toml) builds scout for every platform and publishes it to npm.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { runner: windows-latest, target: aarch64-pc-windows-msvc }
+          - { runner: macos-latest, target: x86_64-apple-darwin }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tag matches Cargo.toml
+        shell: bash
+        run: test "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" = "$GITHUB_REF_NAME"
+      - name: musl toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: node npm/build-packages.mjs binary ${{ matrix.target }}
+      # Packed here, on the platform itself: the archive keeps the binary's executable bit, which a plain upload loses.
+      - name: Pack
+        shell: bash
+        run: mkdir -p packed && cd packed && npm pack ../dist/npm/*/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: packed/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          path: packed
+          pattern: package-*
+          merge-multiple: true
+      - run: node npm/build-packages.mjs main
+      # The binaries first: the main package names them, and must not be installable before they are.
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for package in packed/*.tgz; do npm publish "$package" --access public; done
+          npm publish dist/npm/*/ --access public

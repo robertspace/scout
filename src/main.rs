@@ -101,11 +101,15 @@ fn find_repo_root(start: &Path) -> Option<PathBuf> {
     start.ancestors().find(|directory| directory.join(".git").exists()).map(Path::to_path_buf)
 }
 
+/// Where the drivers are: under `SCOUT_HOME` when set; else beside the binary (an installed package ships them
+/// together), else two levels above it (a build in the tool's repository, `target/release/`).
 fn drivers_directory() -> PathBuf {
-    match env::var_os("SCOUT_HOME") {
-        Some(home) => PathBuf::from(home).join("drivers"),
-        None => daemon::own_binary().ok().and_then(|exe| exe.parent().map(|bin| bin.join("../../drivers"))).unwrap_or_default(),
+    if let Some(home) = env::var_os("SCOUT_HOME") {
+        return PathBuf::from(home).join("drivers");
     }
+    let Some(folder) = daemon::own_binary().ok().and_then(|binary| binary.parent().map(Path::to_path_buf)) else { return PathBuf::new() };
+    let packaged = folder.join("drivers");
+    if packaged.is_dir() { packaged } else { folder.join("../../drivers") }
 }
 
 fn run(options: Options) -> Result<u8, String> {

@@ -317,7 +317,7 @@ pub fn logs(repo: Option<&str>) -> Result<u8, String> {
 
 /// `scout update`: newest code of the tool's repository, rebuilt, servers restarted on it.
 pub fn update() -> Result<u8, String> {
-    let root = tool_root().ok_or("not running from the tool's repository")?;
+    let root = tool_root().ok_or("scout was installed as a package: update it with the package manager that installed it (npm, pnpm, bun or yarn), then run `scout setup`")?;
     let root_text = root.to_string_lossy().into_owned();
     run_quietly("git", &["-C", &root_text, "pull", "--ff-only"])?;
     println!("pulled {root_text}");
