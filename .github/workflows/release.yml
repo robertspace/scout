@@ -66,5 +66,14 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          for package in ./packed/*.tgz; do npm publish "$package" --access public; done
-          npm publish ./dist/npm/*/ --access public
+          # A run that stopped half-way is run again: what it already published is left alone.
+          publish_once() {
+            spec=$(node -p "const p = JSON.parse(process.argv[1]); p.name + '@' + p.version" "$2")
+            if [ -n "$(npm view "$spec" version 2>/dev/null)" ]; then
+              echo "$spec is already published"
+            else
+              npm publish "$1" --access public
+            fi
+          }
+          for package in ./packed/*.tgz; do publish_once "$package" "$(tar -xOzf "$package" package/package.json)"; done
+          publish_once ./dist/npm/*/ "$(cat ./dist/npm/*/package.json)"
