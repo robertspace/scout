@@ -48,9 +48,15 @@ Requires Rust (`cargo`, from https://rustup.rs). Then:
 git clone https://github.com/robertspace/scout.git ~/www/scout && ~/www/scout/install.sh
 ```
 
+On Windows (PowerShell):
+
+```powershell
+git clone https://github.com/robertspace/scout.git $HOME\scout; powershell -ExecutionPolicy Bypass -File $HOME\scout\install.ps1
+```
+
 This builds the tool and runs `scout setup`, which does everything:
 
-- creates the `scout` command in `~/.local/bin`;
+- creates the `scout` command in `~/.local/bin` (on Windows: `scout.cmd` for PowerShell and cmd, and `scout` for Git Bash; setup says so when that folder is not in `PATH`);
 - registers the MCP server for Claude Code and Codex (other agents: add an MCP server that runs `scout mcp`);
 - installs Claude Code hooks:
   - session start: the repo's daemon starts indexing, and scout records the base commit to know what this session changes;
@@ -66,7 +72,7 @@ This builds the tool and runs `scout setup`, which does everything:
 - reports which code analyzers the machine has (PHP, Node, Python, rust-analyzer).
 
 > [!TIP]
-> To preview without changing anything: `install.sh --dry-run`.
+> To preview without changing anything: `install.sh --dry-run` (Windows: `install.ps1 --dry-run`).
 
 ### Management
 
@@ -157,7 +163,7 @@ scout says plainly where it is unsure instead of silently skipping.
 - Large projects: on first start the daemon reads every file (about 30 seconds for 5,000 files). Queries arriving meanwhile are still correct but take a few seconds; after that, each query takes tens of milliseconds.
 - PHP uses `rg` (ripgrep) to find files quickly when available; otherwise scout builds a one-time word → file index (about 0.7 seconds for 5,000 files) and only reads files containing the searched word, with the same results.
 - Laravel: scout boots the real app with the project's `.env`, so if the app queries the database at boot, scout does too. If boot fails (for example the database is unreachable), routes, events and commands are not linked and the answer carries a warning; scout retries on the next file change or after 30 seconds.
-- On Windows, PHP has no `pcntl`: scout is still correct but slower after each PHP file edit (the PHP driver restarts).
+- On Windows, PHP has no `pcntl`: scout is still correct but slower after each PHP file edit (the PHP driver restarts, about a second). A hook that asks during that restart gets no answer within its 1.5 seconds and adds nothing; the next one does.
 
 ### JavaScript, TypeScript and MDX
 

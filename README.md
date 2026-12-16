@@ -32,6 +32,12 @@ Requires Rust ([rustup.rs](https://rustup.rs)).
 git clone https://github.com/robertspace/scout.git ~/www/scout && ~/www/scout/install.sh
 ```
 
+On Windows (PowerShell):
+
+```powershell
+git clone https://github.com/robertspace/scout.git $HOME\scout; powershell -ExecutionPolicy Bypass -File $HOME\scout\install.ps1
+```
+
 This installs the `scout` command and wires up the MCP server and hooks for Claude Code and Codex. Remove everything with `scout uninstall`.
 
 ## Usage
