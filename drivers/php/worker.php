@@ -32,6 +32,29 @@ final class Payload
     }
 }
 
+/**
+ * The streams with something to read, waiting up to the given time for one (no time: until one has). The answer of
+ * work done without fork is already whole in memory: always ready, and a stream select() itself refuses.
+ *
+ * @param  list<resource>  $streams
+ * @return list<resource>
+ */
+function readableStreams(array $streams, ?int $seconds, ?int $microseconds = null): array
+{
+    $inMemory = fn ($stream): bool => stream_get_meta_data($stream)['stream_type'] === 'MEMORY';
+    $ready = array_values(array_filter($streams, $inMemory));
+    $waited = array_values(array_filter($streams, fn ($stream): bool => ! $inMemory($stream)));
+    if ($waited === []) {
+        return $ready;
+    }
+    if ($ready !== []) {
+        [$seconds, $microseconds] = [0, 0];
+    }
+    $write = $except = null;
+
+    return @stream_select($waited, $write, $except, $seconds, $microseconds) > 0 ? [...$ready, ...$waited] : $ready;
+}
+
 final class ForkedWorker
 {
     /**
@@ -219,9 +242,7 @@ final class ForkedWorker
         $ticks = self::cpuTicks($pid);
         $quietSince = microtime(true);
         while (! feof($stream)) {
-            $read = [$stream];
-            $write = $except = null;
-            if (@stream_select($read, $write, $except, 1) > 0) {
+            if (readableStreams([$stream], 1) !== []) {
                 $data .= (string) fread($stream, 1 << 20);
                 $quietSince = microtime(true);
 
@@ -532,10 +553,20 @@ final class EngineGuard
 
 function workerParallelism(): int
 {
-    // macOS has no `nproc`; `getconf` answers there and on Linux.
-    $cores = (int) (shell_exec('nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null') ?: 2);
+    // macOS has no `nproc`; `getconf` answers there and on Linux. Windows says it in its environment.
+    $cores = PHP_OS_FAMILY === 'Windows'
+        ? (int) (getenv('NUMBER_OF_PROCESSORS') ?: 2)
+        : (int) (shell_exec('nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null') ?: 2);
 
     return max(1, intdiv($cores, 2));
+}
+
+/** Memory this process holds (MB): resident where Linux tells it, else what PHP itself took from the system. */
+function driverResidentMb(): int
+{
+    $status = is_readable('/proc/self/status') ? (string) file_get_contents('/proc/self/status') : '';
+
+    return (int) (preg_match('/VmRSS:\s+(\d+)/', $status, $match) ? $match[1] / 1024 : memory_get_usage(true) / 1048576);
 }
 
 /** Appends one timing line to the file named by SCOUT_PROFILE, when set; used to measure, never to answer. */

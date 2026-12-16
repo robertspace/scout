@@ -31,9 +31,6 @@ const IDLE_AFTER_SECONDS = 0.005;
 function serveDriver(array $handlers, ?BackgroundWork $background = null): void
 {
     while (true) {
-        $read = [STDIN, ...($background?->streams() ?? [])];
-        $write = null;
-        $except = null;
         $idleWork = $background?->hasIdleWork() ?? false;
         // Children that finished are reaped while the driver waits, so none lingers as a zombie until the next
         // question.
@@ -42,16 +39,13 @@ function serveDriver(array $handlers, ?BackgroundWork $background = null): void
             ForkedWorker::hasUnreaped() => [1, 0],
             default => [null, null],
         };
-        $ready = @stream_select($read, $write, $except, $seconds, $microseconds);
-        if ($ready === 0) {
+        $read = readableStreams([STDIN, ...($background?->streams() ?? [])], $seconds, $microseconds);
+        if ($read === []) {
             ForkedWorker::reapFinished();
             if ($idleWork) {
                 $background->idleStep();
             }
 
-            continue;
-        }
-        if ($ready === false) {
             continue;
         }
         foreach ($read as $stream) {

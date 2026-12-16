@@ -1290,15 +1290,12 @@ final class FactStore implements BackgroundWork
         $this->warmUpUrgent = true;
         $this->fillWarmUp();
         while (! $this->allExtracted && microtime(true) - $started < self::WARM_UP_WAIT_SECONDS) {
-            $read = $this->streams();
-            if ($read === []) {
+            $streams = $this->streams();
+            if ($streams === []) {
                 break;
             }
-            $write = $except = null;
-            if (@stream_select($read, $write, $except, 1) > 0) {
-                foreach ($read as $stream) {
-                    $this->onReadable($stream);
-                }
+            foreach (readableStreams($streams, 1) as $stream) {
+                $this->onReadable($stream);
             }
         }
         $this->warmUpUrgent = false;
@@ -1354,7 +1351,7 @@ final class FactStore implements BackgroundWork
         profilePhase('warm-up: done', $this->warmUpStarted, [
             'files' => count($this->fileFacts),
             'childrenCpuSeconds' => round($usage['ru_utime.tv_sec'] + $usage['ru_utime.tv_usec'] / 1e6 + $usage['ru_stime.tv_sec'] + $usage['ru_stime.tv_usec'] / 1e6, 1),
-            'driverResidentMb' => (int) (preg_match('/VmRSS:\s+(\d+)/', (string) file_get_contents('/proc/self/status'), $match) ? $match[1] / 1024 : 0),
+            'driverResidentMb' => driverResidentMb(),
             'opcache' => self::opcacheUsage(),
         ]);
         $this->warmUpStarted = microtime(true);
@@ -1397,7 +1394,7 @@ final class FactStore implements BackgroundWork
             profilePhase('warm-up: classes done', $this->warmUpStarted, [
                 'classes' => count($this->classFacts),
                 'missing' => count($this->missingClasses),
-                'driverResidentMb' => (int) (preg_match('/VmRSS:\s+(\d+)/', (string) file_get_contents('/proc/self/status'), $match) ? $match[1] / 1024 : 0),
+                'driverResidentMb' => driverResidentMb(),
             ]);
             $this->warmUpStarted = null;
         }
