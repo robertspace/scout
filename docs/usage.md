@@ -42,6 +42,17 @@ Each language is understood by its own tooling:
 
 ## Install
 
+Windows, macOS and Linux (x64 and arm64), with Node.js 18 or newer:
+
+```bash
+npm install -g scout-callers     # or: pnpm add -g, bun add -g, yarn global add
+scout setup
+```
+
+The package brings a ready-built binary for the machine; no Rust is needed. To update, update the package the same way and run `scout setup` again (the binary's path can change with the version).
+
+### From source
+
 Requires Rust (`cargo`, from https://rustup.rs). Then:
 
 ```bash
@@ -54,7 +65,9 @@ On Windows (PowerShell):
 git clone https://github.com/robertspace/scout.git $HOME\scout; powershell -ExecutionPolicy Bypass -File $HOME\scout\install.ps1
 ```
 
-This builds the tool and runs `scout setup`, which does everything:
+This builds the tool and runs `scout setup`.
+
+### What `scout setup` does
 
 - creates the `scout` command in `~/.local/bin` (on Windows: `scout.cmd` for PowerShell and cmd, and `scout` for Git Bash; setup says so when that folder is not in `PATH`);
 - registers the MCP server for Claude Code and Codex (other agents: add an MCP server that runs `scout mcp`);
@@ -68,7 +81,7 @@ This builds the tool and runs `scout setup`, which does everything:
   - when the agent asks for `callers` itself (MCP or CLI), that function counts as seen; a function provided at one step is not repeated at a later one;
   - every time a hook hands callers to the agent, the user sees a line such as `scout: callers of App\Services\OrderService::place given to Claude`;
 - adds a few lines of guidance to `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`;
-- installs a fallback JavaScript parser for projects without their own `typescript`;
+- installs a fallback JavaScript parser for projects without their own `typescript` (from source; the package brings it);
 - reports which code analyzers the machine has (PHP, Node, Python, rust-analyzer).
 
 > [!TIP]
@@ -80,7 +93,7 @@ This builds the tool and runs `scout setup`, which does everything:
 scout status          # what is wired up, which daemons are running
 scout stop [repo]     # stop the daemon (the next query restarts it)
 scout logs [repo]     # tail of the daemon log
-scout update          # pull the latest tool code, rebuild, reinstall
+scout update          # from source: pull the latest tool code, rebuild, reinstall
 scout uninstall       # remove everything setup added
 ```
 
@@ -187,6 +200,10 @@ scout says plainly where it is unsure instead of silently skipping.
 ## Technology
 
 Rust (CLI, daemon, MCP) · PHP, Node.js and Python drivers · [`rust-analyzer`](https://rust-analyzer.github.io) · [`notify`](https://github.com/notify-rs/notify) for file watching · [`ignore`](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore) for directory walking
+
+## Releasing
+
+Set the version in `Cargo.toml`, commit, then push a tag `v<version>`. The `release` workflow builds the six binaries, packs one npm package per platform (`npm/build-packages.mjs`) and publishes them with the main package. It needs the repository secret `NPM_TOKEN`, an npm token allowed to publish.
 
 ## Contributing
 

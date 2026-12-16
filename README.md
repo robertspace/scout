@@ -26,19 +26,16 @@ OrderService::place  app/Services/OrderService.php:42
 
 ## Install
 
-Requires Rust ([rustup.rs](https://rustup.rs)).
+Windows, macOS and Linux, with Node.js 18 or newer:
 
 ```bash
-git clone https://github.com/robertspace/scout.git ~/www/scout && ~/www/scout/install.sh
+npm install -g scout-callers
+scout setup
 ```
 
-On Windows (PowerShell):
+pnpm, bun and yarn install the same package (`pnpm add -g`, `bun add -g`, `yarn global add`). To build from source instead, see [docs/usage.md](docs/usage.md#from-source).
 
-```powershell
-git clone https://github.com/robertspace/scout.git $HOME\scout; powershell -ExecutionPolicy Bypass -File $HOME\scout\install.ps1
-```
-
-This installs the `scout` command and wires up the MCP server and hooks for Claude Code and Codex. Remove everything with `scout uninstall`.
+`scout setup` wires up the MCP server and hooks for Claude Code and Codex. Remove everything with `scout uninstall`.
 
 ## Usage
 
