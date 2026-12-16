@@ -21,10 +21,11 @@ const TARGETS = {
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const main = JSON.parse(readFileSync(join(root, 'npm/package.json'), 'utf8'));
 const version = readFileSync(join(root, 'Cargo.toml'), 'utf8').match(/^version = "(.+)"$/m)[1];
-const binaryPackageName = ({ os, cpu }) => `${main.name}-${os}-${cpu}`;
+/** Under the publisher's scope: npm's spam filter refuses unscoped names that differ only by a platform. */
+const binaryPackageName = ({ os, cpu }) => `@robertnguyenn/scout-${os}-${cpu}`;
 
 function freshDirectory(name) {
-  const directory = join(root, 'dist/npm', name);
+  const directory = join(root, 'dist/npm', name.replace('@', '').replace('/', '-'));
   rmSync(directory, { recursive: true, force: true });
   mkdirSync(directory, { recursive: true });
   return directory;
