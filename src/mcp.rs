@@ -48,7 +48,7 @@ fn repo_root(arguments: &Value) -> Result<PathBuf, String> {
         Some(repo) => PathBuf::from(repo),
         None => env::current_dir().map_err(|error| error.to_string())?,
     };
-    let start = start.canonicalize().map_err(|error| format!("{}: {error}", start.display()))?;
+    let start = crate::paths::canonical(&start).map_err(|error| format!("{}: {error}", start.display()))?;
     start.ancestors().find(|directory| directory.join(".git").exists()).map(Path::to_path_buf).ok_or_else(|| format!("{} is not inside a repository", start.display()))
 }
 

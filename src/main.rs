@@ -10,6 +10,7 @@ mod ipc;
 mod lsp;
 mod mcp;
 mod output;
+mod paths;
 mod query;
 mod resources;
 mod slots;
@@ -156,7 +157,7 @@ fn run(options: Options) -> Result<u8, String> {
         None if cwd.join(query_file).is_file() => cwd.join(query_file).parent().unwrap().to_path_buf(),
         None => cwd.clone(),
     };
-    let repo_root = find_repo_root(&search_start.canonicalize().map_err(|error| format!("{}: {error}", search_start.display()))?)
+    let repo_root = find_repo_root(&paths::canonical(&search_start).map_err(|error| format!("{}: {error}", search_start.display()))?)
         .ok_or("No repository found: run inside one or pass --repo.")?;
 
     let request = QueryRequest {
@@ -178,7 +179,7 @@ fn run(options: Options) -> Result<u8, String> {
 /// Starts the drivers that match the repo (or the current directory) and prints what each engine can do here.
 fn doctor(repo: Option<PathBuf>) -> Result<u8, String> {
     let start = repo.unwrap_or(env::current_dir().map_err(|error| error.to_string())?);
-    let repo_root = find_repo_root(&start.canonicalize().map_err(|error| error.to_string())?).ok_or("run inside a repository or pass --repo")?;
+    let repo_root = find_repo_root(&paths::canonical(&start).map_err(|error| error.to_string())?).ok_or("run inside a repository or pass --repo")?;
     println!("repository: {}", repo_root.display());
     let mut pool = driver::DriverPool::start(&drivers_directory(), &repo_root)?;
     for answer in pool.ask("probe", serde_json::json!({})) {

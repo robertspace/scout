@@ -55,10 +55,6 @@ pub struct RunningServer {
     busy: bool,
 }
 
-fn alive(pid: u32) -> bool {
-    Command::new("kill").args(["-0", &pid.to_string()]).output().is_ok_and(|output| output.status.success())
-}
-
 pub fn running_servers() -> Vec<RunningServer> {
     let Ok(entries) = fs::read_dir(runtime_directory()) else { return Vec::new() };
     entries
@@ -72,7 +68,7 @@ pub fn running_servers() -> Vec<RunningServer> {
             let pid: u32 = pid.parse().ok()?;
             let build = lines.next().and_then(|line| line.strip_prefix("build ")).unwrap_or_default().to_owned();
             let last_answer = fs::metadata(&info).and_then(|metadata| metadata.modified()).unwrap_or(UNIX_EPOCH);
-            alive(pid).then(|| RunningServer { pid, repo: repo.to_owned(), log: info.with_extension("log"), build, busy: info.with_extension("busy").exists(), last_answer, info })
+            crate::resources::still_alive(pid, last_answer).then(|| RunningServer { pid, repo: repo.to_owned(), log: info.with_extension("log"), build, busy: info.with_extension("busy").exists(), last_answer, info })
         })
         .collect()
 }
@@ -83,7 +79,7 @@ pub fn stop_server(server: &RunningServer) {
     // The whole tree: a language server still loading a project (gigabytes) must not outlive it.
     crate::resources::kill_tree(server.pid);
     for _ in 0..100 {
-        if !alive(server.pid) {
+        if !crate::resources::alive(server.pid) {
             break;
         }
         thread::sleep(Duration::from_millis(50));

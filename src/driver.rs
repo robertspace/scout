@@ -29,6 +29,10 @@ struct DetectRule {
 struct DriverManifest {
     detect: Vec<DetectRule>,
     command: Vec<String>,
+    /// Other names the program (the first word of `command`) goes by, tried in order when the machine has none by
+    /// that name: Python is `python3` on Linux and macOS, `python` when installed from python.org on Windows.
+    #[serde(default)]
+    alternatives: Vec<String>,
     /// Operations the driver answers; a driver is never asked (nor waited for) about any other.
     ops: Vec<String>,
     /// File extensions this driver understands; the generic driver reads every other text file.
@@ -103,11 +107,11 @@ fn append_tail(tail: &Mutex<String>, text: &str) {
 /// from the analysis one of them saved instead of reading every file again.
 fn sibling_checkouts(repo_root: &Path) -> String {
     let Ok(output) = Command::new("git").arg("-C").arg(repo_root).args(["worktree", "list", "--porcelain"]).output() else { return String::new() };
-    let own = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
+    let own = crate::paths::canonical(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.strip_prefix("worktree "))
-        .filter(|path| Path::new(path).canonicalize().is_ok_and(|path| path != own))
+        .filter(|path| crate::paths::canonical(Path::new(path)).is_ok_and(|path| path != own))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -116,7 +120,13 @@ impl Driver {
     fn spawn(name: String, directory: PathBuf, manifest: DriverManifest, repo_root: PathBuf, claimed_extensions: String) -> Result<Self, String> {
         let (program, args) = manifest.command.split_first().ok_or(format!("{name}: driver.json has no command"))?;
         // `{scout}` is this very binary, so a driver built into it needs no shell script (Windows included).
-        let program = if program == "{scout}" { crate::daemon::own_binary().map_err(|error| error.to_string())?.to_string_lossy().into_owned() } else { program.clone() };
+        let program = if program == "{scout}" {
+            crate::daemon::own_binary().map_err(|error| error.to_string())?.to_string_lossy().into_owned()
+        } else if manifest.alternatives.is_empty() {
+            program.clone()
+        } else {
+            std::iter::once(program).chain(&manifest.alternatives).find(|name| crate::paths::present(name)).unwrap_or(program).clone()
+        };
         // `{cache}` in an argument or a directory is the saved-analysis directory.
         let cache = crate::daemon::cache_directory();
         let placed = |text: &String| text.replace("{cache}", &cache.to_string_lossy());
@@ -124,7 +134,7 @@ impl Driver {
             let _ = fs::create_dir_all(directory);
         }
         let args: Vec<String> = args.iter().map(placed).collect();
-        let mut child = Command::new(&program)
+        let mut child = crate::paths::command(&program)
             .args(&args)
             .arg(&repo_root)
             .current_dir(&directory)

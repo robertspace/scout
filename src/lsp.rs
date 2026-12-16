@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -117,7 +117,7 @@ impl Server {
     fn start(config: &LspConfig, repo_root: &Path) -> Result<Self, String> {
         let (program, args) = config.command.split_first().ok_or("lsp.command is empty")?;
         let cache = crate::daemon::cache_directory().join(format!("{:016x}", repo_root.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))));
-        let mut command = Command::new(program);
+        let mut command = crate::paths::command(program);
         command.args(args).current_dir(repo_root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         for (name, value) in &config.env {
             command.env(name, value.replace("{cache}", &cache.to_string_lossy()));
@@ -1500,7 +1500,7 @@ impl LspDriver {
 
     fn probe(&mut self) -> Value {
         let program = self.config.command.first().cloned().unwrap_or_default();
-        let version = Command::new(&program).arg("--version").output().ok().map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+        let version = crate::paths::command(&program).arg("--version").output().ok().map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
         json!({ "driver": format!("lsp:{}", self.config.language_id), "server": program, "version": version, "running": self.server.is_some(), "failure": self.failure })
     }
 }

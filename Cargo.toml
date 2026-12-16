@@ -10,6 +10,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ignore = "0.4"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

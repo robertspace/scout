@@ -1,5 +1,5 @@
-//! CPU and memory of the server and its drivers, read from /proc (Linux) or libproc (macOS), so every answer can
-//! state what it cost.
+//! CPU and memory of the server and its drivers, read from /proc (Linux), libproc (macOS) or the Windows API, so
+//! every answer can state what it cost; and the processes themselves: which live, which to end.
 
 use std::fs;
 use std::time::Instant;
@@ -21,7 +21,7 @@ fn memory_kb(pid: u32) -> u64 {
 }
 
 /// utime + stime + cutime + cstime: own CPU plus that of children already waited for (forked workers).
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn cpu_ticks(pid: u32) -> u64 {
     let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return 0 };
     let Some(after_name) = stat.rfind(')').map(|index| &stat[index + 2..]) else { return 0 };
@@ -31,7 +31,7 @@ fn cpu_ticks(pid: u32) -> u64 {
 /// Proportional set size: memory a process shares with its forks (PHP workers) counts once across them, so
 /// the sum over the server and everything it started is what the machine actually spends. RSS where the
 /// kernel has no `smaps_rollup`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn memory_kb(pid: u32) -> u64 {
     let field = |file: &str, name: &str| {
         fs::read_to_string(format!("/proc/{pid}/{file}"))
@@ -46,8 +46,17 @@ pub fn tree_memory_mb(pid: u32) -> u64 {
     with_descendants(vec![pid]).into_iter().map(memory_kb).sum::<u64>() / 1024
 }
 
-/// A line of `/proc/meminfo` in MB (`MemTotal`, `MemAvailable`); None where the system does not report it.
+/// The machine's memory in MB, named as `/proc/meminfo` names it (`MemTotal`, `MemAvailable`); None where the system
+/// does not report it.
 pub fn system_memory_mb(field: &str) -> Option<u64> {
+    #[cfg(windows)]
+    return windows::system_memory_mb(field);
+    #[cfg(not(windows))]
+    system_memory_from_proc(field)
+}
+
+#[cfg(not(windows))]
+fn system_memory_from_proc(field: &str) -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     let line = text.lines().find(|line| line.split(':').next() == Some(field))?;
     line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kilobytes| kilobytes / 1024)
@@ -153,7 +162,7 @@ fn children_of(pid: u32) -> Vec<u32> {
 }
 
 /// Direct children of a process: from /proc on Linux, from `pgrep -P` where there is no /proc.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn children_of(pid: u32) -> Vec<u32> {
     let listed = match fs::read_dir(format!("/proc/{pid}/task")) {
         Ok(tasks) => tasks.filter_map(Result::ok).map(|task| fs::read_to_string(task.path().join("children")).unwrap_or_default()).collect::<Vec<_>>().join(" "),
@@ -162,8 +171,159 @@ fn children_of(pid: u32) -> Vec<u32> {
     listed.split_whitespace().filter_map(|child| child.parse::<u32>().ok()).collect()
 }
 
+/// Process facts from the Windows API: no `/proc`, and no `kill`, `pgrep` or `ps` to start.
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+
+    /// An open process, closed when dropped.
+    struct Process(HANDLE);
+
+    impl Process {
+        fn open(pid: u32, access: u32) -> Option<Self> {
+            // SAFETY: no pointer is passed; a null handle means the process is gone or not ours.
+            let handle = unsafe { OpenProcess(access, 0, pid) };
+            (!handle.is_null()).then_some(Self(handle))
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by `open` and is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// 100-nanosecond units, as Windows counts time.
+    fn units(time: FILETIME) -> u64 {
+        (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+    }
+
+    /// When the process started, and the CPU time it used (kernel and user), in 100-nanosecond units.
+    fn times(pid: u32) -> Option<(u64, u64)> {
+        let process = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the four pointers are to `FILETIME`s that live through the call.
+        let read = unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user) };
+        (read != 0).then(|| (units(created), units(kernel) + units(user)))
+    }
+
+    /// CPU time in hundredths of a second, the unit Linux reports.
+    pub fn cpu_ticks(pid: u32) -> u64 {
+        times(pid).map_or(0, |(_, cpu)| cpu / 100_000)
+    }
+
+    /// Working set: the memory the process holds in RAM now.
+    pub fn memory_kb(pid: u32) -> u64 {
+        let Some(process) = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { return 0 };
+        // SAFETY: an all-zero `PROCESS_MEMORY_COUNTERS` is a valid value of this plain struct.
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        // SAFETY: `counters` is `size` bytes; the call writes at most that many.
+        if unsafe { K32GetProcessMemoryInfo(process.0, &mut counters, size) } == 0 {
+            return 0;
+        }
+        counters.WorkingSetSize as u64 / 1024
+    }
+
+    /// Every process of the machine: its id, its parent's id and its program's name.
+    fn processes() -> Vec<(u32, u32, String)> {
+        // SAFETY: no pointer is passed.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        // SAFETY: an all-zero `PROCESSENTRY32W` is a valid value of this plain struct.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut listed = Vec::new();
+        // SAFETY: `entry` holds its own size, and the snapshot is open until `CloseHandle` below.
+        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while more {
+            let length = entry.szExeFile.iter().position(|unit| *unit == 0).unwrap_or(entry.szExeFile.len());
+            listed.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..length])));
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        // SAFETY: the snapshot was opened above and is closed once.
+        unsafe { CloseHandle(snapshot) };
+        listed
+    }
+
+    /// Direct children. Windows keeps a parent's id on its children after the parent ended and gives the id to a new
+    /// process: one started before its "parent" is no child of it.
+    pub fn children(pid: u32) -> Vec<u32> {
+        let Some((parent_started, _)) = times(pid) else { return Vec::new() };
+        processes()
+            .into_iter()
+            .filter(|(child, parent, _)| *parent == pid && *child != pid)
+            .filter(|(child, _, _)| times(*child).is_some_and(|(started, _)| started >= parent_started))
+            .map(|(child, _, _)| child)
+            .collect()
+    }
+
+    pub fn alive(pid: u32) -> bool {
+        // SAFETY: waiting zero milliseconds on an open process handle only reads its state.
+        Process::open(pid, PROCESS_SYNCHRONIZE).is_some_and(|process| unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT)
+    }
+
+    /// When the process started, as a time of the clock files are stamped with.
+    pub fn started(pid: u32) -> Option<std::time::SystemTime> {
+        /// Windows counts from 1601, the clock from 1970.
+        const UNITS_TO_1970: u64 = 116_444_736_000_000_000;
+        let (started, _) = times(pid)?;
+        Some(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(started.checked_sub(UNITS_TO_1970)? * 100))
+    }
+
+    /// The name of the program a process runs (`scout.exe`).
+    pub fn program(pid: u32) -> Option<String> {
+        processes().into_iter().find(|(listed, _, _)| *listed == pid).map(|(_, _, program)| program)
+    }
+
+    pub fn end(pid: u32) {
+        if let Some(process) = Process::open(pid, PROCESS_TERMINATE) {
+            // SAFETY: the handle is open with the right to end the process.
+            unsafe { TerminateProcess(process.0, 1) };
+        }
+    }
+
+    /// `pid program` of each process, one per line.
+    pub fn describe(pids: &[u32]) -> String {
+        processes().into_iter().filter(|(pid, _, _)| pids.contains(pid)).map(|(pid, _, program)| format!("  {pid} {program}")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The machine's memory in MB: all of it (`MemTotal`) or what is free to use now (`MemAvailable`).
+    pub fn system_memory_mb(field: &str) -> Option<u64> {
+        // SAFETY: an all-zero `MEMORYSTATUSEX` is a valid value of this plain struct.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: `status` holds its own size; the call fills it.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+            return None;
+        }
+        match field {
+            "MemTotal" => Some(status.ullTotalPhys / 1_048_576),
+            "MemAvailable" => Some(status.ullAvailPhys / 1_048_576),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+use windows::{cpu_ticks, memory_kb};
+
+#[cfg(windows)]
+fn children_of(pid: u32) -> Vec<u32> {
+    windows::children(pid)
+}
+
 /// Tells a process tree that is working on an answer from one that waits for something that will never come:
-/// on Linux and macOS by its CPU time, elsewhere only by a long wall-clock limit.
+/// by its CPU time where the system tells it, elsewhere only by a long wall-clock limit.
 pub struct Progress {
     pid: u32,
     ticks: Option<u64>,
@@ -181,7 +341,7 @@ impl Progress {
     }
 
     fn tree_ticks(pid: u32) -> Option<u64> {
-        cfg!(any(target_os = "linux", target_os = "macos")).then(|| with_descendants(vec![pid]).into_iter().map(cpu_ticks).sum())
+        cfg!(any(target_os = "linux", target_os = "macos", windows)).then(|| with_descendants(vec![pid]).into_iter().map(cpu_ticks).sum())
     }
 
     /// Whether the tree has done nothing for too long; called while waiting.
@@ -202,6 +362,14 @@ impl Progress {
 
 /// What each process of a tree is doing, one line each (`pid state wait-channel command`), for the log of a hang.
 pub fn describe_tree(pid: u32) -> String {
+    #[cfg(windows)]
+    return windows::describe(&with_descendants(vec![pid]));
+    #[cfg(not(windows))]
+    describe_tree_unix(pid)
+}
+
+#[cfg(not(windows))]
+fn describe_tree_unix(pid: u32) -> String {
     if !cfg!(target_os = "linux") {
         // No /proc: one `ps` over the whole tree (only ever run when a driver hangs).
         let pids: Vec<String> = with_descendants(vec![pid]).into_iter().map(|pid| pid.to_string()).collect();
@@ -222,10 +390,37 @@ pub fn describe_tree(pid: u32) -> String {
 
 /// Ends a process and everything it started (forked workers, readers), so none is left waiting.
 pub fn kill_tree(pid: u32) {
-    let pids: Vec<String> = with_descendants(vec![pid]).into_iter().map(|pid| pid.to_string()).collect();
-    if cfg!(unix) {
-        let _ = std::process::Command::new("kill").arg("-KILL").args(&pids).status();
+    let pids = with_descendants(vec![pid]);
+    #[cfg(windows)]
+    pids.into_iter().for_each(windows::end);
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill").arg("-KILL").args(pids.iter().map(u32::to_string)).status();
     }
+}
+
+/// Whether the server of this tool that had this id at `seen` still runs. Windows hands the id of an ended process to
+/// a new one soon after: a process started later than `seen`, or running another program, is not that server and
+/// must never be taken (or ended) as it.
+pub fn still_alive(pid: u32, seen: std::time::SystemTime) -> bool {
+    #[cfg(windows)]
+    return alive(pid) && windows::started(pid).is_some_and(|started| started <= seen) && {
+        let own = crate::daemon::own_binary().ok().and_then(|binary| binary.file_name().map(|name| name.to_string_lossy().into_owned()));
+        own.is_some_and(|own| windows::program(pid).is_some_and(|program| program.eq_ignore_ascii_case(&own)))
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = seen;
+        alive(pid)
+    }
+}
+
+/// Whether a process still runs.
+pub fn alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    return windows::alive(pid);
+    #[cfg(not(windows))]
+    std::process::Command::new("kill").args(["-0", &pid.to_string()]).output().is_ok_and(|output| output.status.success())
 }
 
 pub struct QueryCost {
@@ -261,8 +456,10 @@ impl QueryCost {
             format!("Cost: {wall_ms:.0} ms wall, ~{cpu_ms} ms CPU (10 ms resolution), {memory_mb:.0} MB memory (proportional: server, drivers and what they started){restarted}")
         } else if cfg!(target_os = "macos") {
             format!("Cost: {wall_ms:.0} ms wall, ~{cpu_ms} ms CPU (10 ms resolution), {memory_mb:.0} MB memory (resident: server, drivers and what they started; pages a fork shares count twice){restarted}")
+        } else if cfg!(windows) {
+            format!("Cost: {wall_ms:.0} ms wall, ~{cpu_ms} ms CPU (10 ms resolution), {memory_mb:.0} MB memory (working set: server, drivers and what they started){restarted}")
         } else {
-            // CPU and memory of other processes are read from /proc or libproc, which only Linux and macOS have.
+            // CPU and memory of other processes are read from /proc, libproc or the Windows API.
             format!("Cost: {wall_ms:.0} ms wall (CPU and memory not measured on this OS){restarted}")
         }
     }

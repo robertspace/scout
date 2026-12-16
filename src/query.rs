@@ -37,9 +37,9 @@ fn parse_position(query: &str, repo_root: &Path, cwd: &Path) -> Option<(String, 
     let (file, lines) = query.rsplit_once(':')?;
     let lines = lines.split(',').map(|line| line.trim().parse().ok()).collect::<Option<Vec<u32>>>()?;
     let candidates = [cwd.join(file), repo_root.join(file)];
-    let absolute = candidates.iter().find(|path| path.is_file())?.canonicalize().ok()?;
+    let absolute = candidates.iter().find(|path| path.is_file()).and_then(|path| crate::paths::canonical(path).ok())?;
     let relative = absolute.strip_prefix(repo_root).ok()?;
-    Some((relative.to_string_lossy().into_owned(), lines))
+    Some((crate::paths::slashed(relative), lines))
 }
 
 /// Tells every driver which files changed since the previous query. The answers (extra inputs to watch,

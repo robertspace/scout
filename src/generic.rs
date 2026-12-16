@@ -88,7 +88,7 @@ impl GenericIndex {
             .collect();
         for file in files {
             if let Ok(relative) = file.strip_prefix(&index.repo_root) {
-                let relative = relative.to_string_lossy().into_owned();
+                let relative = crate::paths::slashed(relative);
                 index.read(&relative);
             }
         }

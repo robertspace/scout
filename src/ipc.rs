@@ -43,6 +43,8 @@ mod platform {
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::Command;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -92,7 +94,15 @@ mod platform {
         }
     }
 
+    /// Apart from the console, and from whoever reads this process's output: Windows hands a new process every
+    /// inheritable handle of the one starting it, so a server would keep the pipe this command answers on open, and
+    /// the reader (a shell pipeline, an agent's hook) would wait for the server to end. The command's own output
+    /// handles are therefore marked as not to be handed on; it goes on writing to them.
     pub fn detach(command: &mut Command) {
+        for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: a handle of this process, or none (null or invalid), which the call refuses without harm.
+            unsafe { SetHandleInformation(GetStdHandle(stream), HANDLE_FLAG_INHERIT, 0) };
+        }
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
 }

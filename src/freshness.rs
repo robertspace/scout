@@ -90,7 +90,7 @@ impl Freshness {
                 Box::new(move |entry| {
                     if let Ok(entry) = entry {
                         if let (Some(kind), Some(stamp), Ok(relative)) = (entry.file_type(), stamp(entry.path()), entry.path().strip_prefix(root)) {
-                            let relative = relative.to_string_lossy().into_owned();
+                            let relative = crate::paths::slashed(relative);
                             let mut tree = found.lock().unwrap();
                             if kind.is_dir() {
                                 tree.directories.insert(relative, stamp);

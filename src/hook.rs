@@ -162,7 +162,7 @@ fn asked_callers(tool: &str, tool_input: &Value) -> Vec<String> {
         "mcp__scout__callers" => tool_input.get("target").and_then(Value::as_str).map(str::to_owned).into_iter().collect(),
         "Bash" => {
             let words = shell_words(tool_input.get("command").and_then(Value::as_str).unwrap_or_default());
-            let asks = |index: usize| words[index] == "callers" && index > 0 && (words[index - 1] == "scout" || words[index - 1].ends_with("/scout"));
+            let asks = |index: usize| words[index] == "callers" && index > 0 && ["scout", "scout.exe"].contains(&words[index - 1].rsplit('/').next().unwrap_or_default());
             (0..words.len()).filter(|index| asks(*index)).filter_map(|index| words[index + 1..].iter().take_while(|word| !is_separator(word)).find(|word| !word.starts_with('-')).cloned()).collect()
         }
         _ => Vec::new(),
@@ -181,7 +181,7 @@ fn before_change(input: &Value) -> Option<Hint> {
     }
     let repo = repo_root(file.parent()?)?;
     // A file not written yet: nothing calls it.
-    let relative = file.canonicalize().ok()?.strip_prefix(&repo).ok()?.to_string_lossy().into_owned();
+    let relative = crate::paths::slashed(crate::paths::canonical(&file).ok()?.strip_prefix(&repo).ok()?);
     let lines = match tool_input.get("content").and_then(Value::as_str) {
         // `Write`: the whole file again; the lines that differ are the ones it changes.
         Some(content) => lines_rewritten(&file, content),
@@ -339,7 +339,7 @@ fn repo_file(path: &str, repo: &Path) -> Option<String> {
         Ok(inside) => inside.to_path_buf(),
         Err(_) => (0..components.len()).map(|start| components[start..].iter().collect::<PathBuf>()).find(|candidate| repo.join(candidate).is_file())?,
     };
-    repo.join(&relative).is_file().then(|| relative.to_string_lossy().into_owned())
+    repo.join(&relative).is_file().then(|| crate::paths::slashed(&relative))
 }
 
 /// `Class::method`, `Namespace\Class::method()` or `Class@method`: a method named with its class.
@@ -368,7 +368,7 @@ fn after_change(input: &Value) -> Option<Hint> {
         // A file edited the moment its repository starts being followed is already in the snapshot: count it here.
         let mut edited_first = Vec::new();
         for repo in &repositories {
-            let relative = edited.as_ref().and_then(|file| file.canonicalize().ok()?.strip_prefix(repo).ok().map(|file| file.to_string_lossy().into_owned()));
+            let relative = edited.as_ref().and_then(|file| crate::paths::canonical(file).ok()?.strip_prefix(repo).ok().map(crate::paths::slashed));
             if session.follow(repo) {
                 if let Some(file) = relative.filter(|file| holds_code(Path::new(file))) {
                     session.note_changed(repo, &file);
@@ -739,7 +739,7 @@ fn searched_name(pattern: &str) -> Option<String> {
 /// The repository holding `start`; a place that does not exist as written (a glob such as `src/**/*.rs`) is looked
 /// up from its nearest existing folder.
 fn repo_root(start: &Path) -> Option<PathBuf> {
-    start.ancestors().find(|place| place.exists())?.canonicalize().ok()?.ancestors().find(|directory| directory.join(".git").exists()).map(Path::to_path_buf)
+    crate::paths::canonical(start.ancestors().find(|place| place.exists())?).ok()?.ancestors().find(|directory| directory.join(".git").exists()).map(Path::to_path_buf)
 }
 
 /// What one server answered to questions asked in turn, those that came back before the deadline.
@@ -955,8 +955,10 @@ pub fn configure(action: &str, dry_run: bool) -> Result<u8, String> {
     let path = PathBuf::from(home).join(".claude/settings.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
     let settings: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-    let command = crate::cli::launcher()?;
-    let Some(updated) = configured(&settings, &command.to_string_lossy(), action == "remove") else {
+    let command = crate::cli::launcher_text()?;
+    // A path with a space is one word only inside quotes.
+    let command = if command.contains(' ') { format!("\"{command}\"") } else { command };
+    let Some(updated) = configured(&settings, &command, action == "remove") else {
         println!("{}: already as wanted", path.display());
         return Ok(0);
     };

@@ -2,6 +2,7 @@
 
 use crate::daemon;
 use crate::hook;
+use crate::paths::{self, present};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,19 +49,58 @@ fn home() -> Result<PathBuf, String> {
 }
 
 /// The command agents should run: the wrapper at the repository root (it rebuilds after an update), else the binary.
+/// On Windows always the binary: the wrapper is a shell script, which Windows does not start.
 pub fn launcher() -> Result<PathBuf, String> {
     let binary = daemon::own_binary().map_err(|error| error.to_string())?;
-    Ok(tool_root().map(|root| root.join("scout")).filter(|wrapper| wrapper.is_file()).unwrap_or(binary))
+    Ok(tool_root().map(|root| root.join("scout")).filter(|wrapper| !cfg!(windows) && wrapper.is_file()).unwrap_or(binary))
+}
+
+/// The launcher as written in settings and commands. With `/` on every OS: a shell (hooks run in one) reads `\` as
+/// an escape, and Windows takes either.
+pub fn launcher_text() -> Result<String, String> {
+    launcher().map(|launcher| paths::slashed(&launcher))
+}
+
+/// Where `setup` puts the `scout` command: a directory of the user's that shells have in PATH.
+fn command_directory(home: &Path) -> PathBuf {
+    home.join(".local/bin")
+}
+
+/// The files that make `scout` a command there. Windows gets two small scripts that start the binary where it was
+/// built (its drivers are found from there): `scout.cmd` for PowerShell and cmd, `scout` for Git Bash.
+fn command_files(home: &Path) -> Vec<PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["scout.cmd", "scout"] } else { &["scout"] };
+    names.iter().map(|name| command_directory(home).join(name)).collect()
+}
+
+fn write_command(home: &Path, launcher: &Path) -> Result<(), String> {
+    fs::create_dir_all(command_directory(home)).map_err(|error| error.to_string())?;
+    for file in command_files(home) {
+        let _ = fs::remove_file(&file);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(launcher, &file).map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        {
+            let script = match file.extension() {
+                Some(_) => format!("@\"{}\" %*\r\n", launcher.display()),
+                None => format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", paths::slashed(launcher)),
+            };
+            fs::write(&file, script).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a shell started now finds the command (the directory is in PATH).
+fn command_on_path(home: &Path) -> bool {
+    let directory = command_directory(home);
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|entry| paths::canonical(&entry).ok() == paths::canonical(&directory).ok()))
 }
 
 /// The tool's own repository: the binary is built into `<root>/target/release/`.
 fn tool_root() -> Option<PathBuf> {
     let binary = daemon::own_binary().ok()?;
     binary.ancestors().nth(3).filter(|root| root.join("Cargo.toml").is_file() && root.join("drivers").is_dir()).map(Path::to_path_buf)
-}
-
-fn present(program: &str) -> bool {
-    Command::new(program).arg("--version").output().is_ok_and(|output| output.status.success())
 }
 
 /// Runs a step, or only says it with `--dry-run`.
@@ -76,7 +116,7 @@ fn step(dry_run: bool, description: &str, action: impl FnOnce() -> Result<(), St
 }
 
 fn run_quietly(program: &str, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(program).args(args).output().map_err(|error| error.to_string())?;
+    let output = paths::command(program).args(args).output().map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(())
     } else {
@@ -104,18 +144,13 @@ fn write_instructions(path: &Path, remove: bool) -> Result<(), String> {
 /// `scout setup`: everything an agent on this machine needs, idempotent.
 pub fn setup(dry_run: bool) -> Result<u8, String> {
     let launcher = launcher()?;
-    let launcher_text = launcher.to_string_lossy().into_owned();
+    let launcher_text = launcher_text()?;
     let home = home()?;
     println!("scout: {launcher_text}");
-    let link = home.join(".local/bin/scout");
-    step(dry_run, &format!("link {} -> {launcher_text}", link.display()), || {
-        fs::create_dir_all(link.parent().unwrap()).map_err(|error| error.to_string())?;
-        let _ = fs::remove_file(&link);
-        #[cfg(unix)]
-        return std::os::unix::fs::symlink(&launcher, &link).map_err(|error| error.to_string());
-        #[cfg(not(unix))]
-        return fs::copy(&launcher, &link).map(|_| ()).map_err(|error| error.to_string());
-    });
+    step(dry_run, &format!("make the `scout` command in {} (runs {launcher_text})", command_directory(&home).display()), || write_command(&home, &launcher));
+    if !command_on_path(&home) {
+        println!("  {} is not in PATH: add it, then open a new terminal, to run `scout` by name", command_directory(&home).display());
+    }
     // Parsers for JavaScript repositories that bring none of their own (`typescript`, `vue`, `svelte`).
     if let Some(root) = tool_root().filter(|_| present("npm")) {
         let javascript = root.join("drivers/javascript");
@@ -146,8 +181,10 @@ pub fn setup(dry_run: bool) -> Result<u8, String> {
     }
     println!("Other agents: add an MCP stdio server with command `{launcher_text} mcp`.");
     println!("Language engines on this machine:");
-    for (engine, purpose) in [("php", "PHP, Laravel"), ("node", "JavaScript, TypeScript, Vue, React, Svelte"), ("python3", "Python"), ("rust-analyzer", "Rust")] {
-        println!("  {engine:<14} {:<9} {purpose}", if present(engine) { "found" } else { "missing" });
+    // Python is `python3` on Linux and macOS, `python` when installed from python.org on Windows.
+    let engines: [(&[&str], &str); 4] = [(&["php"], "PHP, Laravel"), (&["node"], "JavaScript, TypeScript, Vue, React, Svelte"), (&["python3", "python"], "Python"), (&["rust-analyzer"], "Rust")];
+    for (names, purpose) in engines {
+        println!("  {:<14} {:<9} {purpose}", names[0], if names.iter().any(|name| present(name)) { "found" } else { "missing" });
     }
     Ok(0)
 }
@@ -156,7 +193,9 @@ pub fn setup(dry_run: bool) -> Result<u8, String> {
 pub fn uninstall(dry_run: bool) -> Result<u8, String> {
     let home = home()?;
     stop(None, dry_run)?;
-    step(dry_run, "remove ~/.local/bin/scout", || fs::remove_file(home.join(".local/bin/scout")).map_err(|error| error.to_string()));
+    for file in command_files(&home) {
+        step(dry_run, &format!("remove {}", file.display()), || fs::remove_file(&file).map_err(|error| error.to_string()));
+    }
     if present("claude") {
         step(dry_run, "unregister the MCP server from Claude Code", || run_quietly("claude", &["mcp", "remove", "--scope", "user", "scout"]));
         step(dry_run, "remove the hooks from Claude Code", || hook::configure("remove", false).map(|_| ()));
@@ -185,7 +224,7 @@ fn folder_bytes(folder: &Path) -> u64 {
 /// `scout status`: where it is installed and which servers run, with their memory.
 pub fn status() -> Result<u8, String> {
     let home = home()?;
-    println!("scout: {}", launcher()?.display());
+    println!("scout: {}", launcher_text()?);
     let contains = |path: PathBuf, needle: &str| fs::read_to_string(path).is_ok_and(|text| text.contains(needle));
     let json = |path: PathBuf| fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
     // Claude Code also reads servers and hooks set for the repository the command runs in, not only those `setup` adds
@@ -253,7 +292,7 @@ pub fn status() -> Result<u8, String> {
 
 /// `scout stop [repo]`: ends the server of one repository, or all of them (they start again when asked).
 pub fn stop(repo: Option<&str>, dry_run: bool) -> Result<u8, String> {
-    let wanted = repo.map(|repo| fs::canonicalize(repo).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| repo.to_owned()));
+    let wanted = repo.map(|repo| crate::paths::canonical(Path::new(repo)).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| repo.to_owned()));
     for server in daemon::running_servers().into_iter().filter(|server| wanted.as_ref().is_none_or(|wanted| &server.repo == wanted)) {
         step(dry_run, &format!("stop the server of {} (pid {})", server.repo, server.pid), || {
             daemon::stop_server(&server);
@@ -282,10 +321,34 @@ pub fn update() -> Result<u8, String> {
     let root_text = root.to_string_lossy().into_owned();
     run_quietly("git", &["-C", &root_text, "pull", "--ff-only"])?;
     println!("pulled {root_text}");
+    rebuild_and_set_up(&root)
+}
+
+/// The wrapper rebuilds when the sources changed; the servers of the old build are stopped and setup runs again.
+#[cfg(unix)]
+fn rebuild_and_set_up(root: &Path) -> Result<u8, String> {
     let status = Command::new(root.join("scout")).arg("--version").status().map_err(|error| error.to_string())?;
     if !status.success() {
         return Err("the rebuild failed".to_owned());
     }
     stop(None, false)?;
     setup(false)
+}
+
+/// Windows does not let a running program's file be written over, but lets it be renamed: this binary steps
+/// aside, the new one is built in its place and does the setup.
+#[cfg(windows)]
+fn rebuild_and_set_up(root: &Path) -> Result<u8, String> {
+    let binary = daemon::own_binary().map_err(|error| error.to_string())?;
+    stop(None, false)?;
+    let aside = binary.with_extension("exe.old");
+    let _ = fs::remove_file(&aside);
+    fs::rename(&binary, &aside).map_err(|error| format!("cannot move {} aside: {error}", binary.display()))?;
+    let built = paths::command("cargo").args(["build", "--release", "--quiet", "--manifest-path"]).arg(root.join("Cargo.toml")).status().is_ok_and(|status| status.success());
+    if !built || !binary.is_file() {
+        let _ = fs::rename(&aside, &binary);
+        return Err("the rebuild failed".to_owned());
+    }
+    let status = Command::new(&binary).arg("setup").status().map_err(|error| error.to_string())?;
+    Ok(status.code().unwrap_or(1) as u8)
 }
